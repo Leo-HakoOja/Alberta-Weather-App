@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart';
 
+import 'launch_intro.dart';
 import 'radar_engine.dart';
 import 'radar_store.dart';
 
@@ -237,6 +238,10 @@ class _WeatherHomePageState extends State<WeatherHomePage> {
   late Future<Map<String, dynamic>> _weatherFuture;
   late final RadarStore _radar;
   Timer? _radarFallback;
+
+  /// The opening sequence covers the first forecast's load, once per launch.
+  bool _introVisible = true;
+  bool _firstWeatherSettled = false;
   late List<_SavedLocation> _savedLocations;
   late _SavedLocation _selectedLocation;
   _SavedLocation? _baseLocation;
@@ -257,6 +262,9 @@ class _WeatherHomePageState extends State<WeatherHomePage> {
     // requests that would otherwise queue in front of it on the backend.
     _weatherFuture = _firstWeather();
     _startRadarAfter(_weatherFuture);
+    _weatherFuture.then<void>((_) {}, onError: (Object _) {}).whenComplete(() {
+      if (mounted) setState(() => _firstWeatherSettled = true);
+    });
   }
 
   /// Launch's weather request, for the right Location the first time: the
@@ -730,7 +738,25 @@ class _WeatherHomePageState extends State<WeatherHomePage> {
     final theme = Theme.of(context);
 
     return Scaffold(
-      body: FutureBuilder<Map<String, dynamic>>(
+      body: Stack(
+        children: [
+          Positioned.fill(child: _buildBody(context, theme)),
+          if (_introVisible)
+            Positioned.fill(
+              child: LaunchIntro(
+                ready: _firstWeatherSettled,
+                latitude: _selectedLocation.latitude,
+                longitude: _selectedLocation.longitude,
+                onFinished: () => setState(() => _introVisible = false),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBody(BuildContext context, ThemeData theme) {
+    return FutureBuilder<Map<String, dynamic>>(
         future: _weatherFuture,
         builder: (context, snapshot) {
           final data = snapshot.data;
@@ -740,7 +766,9 @@ class _WeatherHomePageState extends State<WeatherHomePage> {
             return Stack(
               children: [
                 const Positioned.fill(child: _CrestWeatherBackground()),
-                const Center(child: CircularProgressIndicator()),
+                // The launch intro stands in for a spinner on first load.
+                if (!_introVisible)
+                  const Center(child: CircularProgressIndicator()),
               ],
             );
           }
@@ -922,7 +950,6 @@ class _WeatherHomePageState extends State<WeatherHomePage> {
             ],
           );
         },
-      ),
     );
   }
 }
