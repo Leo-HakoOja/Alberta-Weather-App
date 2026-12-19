@@ -74,3 +74,54 @@ workflows:
         beta_groups:
           - Family/Friends
         expire_build_submitted_for_review: true
+
+  android-play:
+    name: Android Play internal testing (Flutter)
+    max_build_duration: 60
+    # macOS M2: since 2026-12-16 the free plan is 250 M2 minutes a month and no
+    # Linux. Move to linux_x2 when free Linux minutes arrive (early 2027,
+    # ADR 0012).
+    instance_type: mac_mini_m2
+    # Manual builds only until the branch build is proven (ADR 0012). Then add
+    # the same push-to-main trigger as ios-testflight.
+
+    environment:
+      flutter: stable
+      java: 17
+      android_signing:
+        - albertaweather_upload
+      groups:
+        - Notifications
+      vars:
+        FLUTTER_PROJECT_DIR: mobile/flutter_app
+        WEATHER_API_URL: https://alberta-weather-api.fly.dev/v1/weather/myrnam
+
+    scripts:
+      - name: Validate Flutter project
+        script: |
+          test -d "$FLUTTER_PROJECT_DIR"
+          test -f "$FLUTTER_PROJECT_DIR/pubspec.yaml"
+
+      - name: Flutter pub get
+        script: |
+          cd "$FLUTTER_PROJECT_DIR"
+          flutter pub get
+
+      - name: Build Android App Bundle
+        script: |
+          cd "$FLUTTER_PROJECT_DIR"
+          flutter build appbundle \
+            --release \
+            --build-number=$BUILD_NUMBER \
+            --dart-define=WEATHER_API_URL=$WEATHER_API_URL \
+            --dart-define=BUILD_NUMBER=$BUILD_NUMBER
+
+      - name: Confirm the bundle is signed with the upload key
+        script: |
+          cd "$FLUTTER_PROJECT_DIR"
+          AAB=build/app/outputs/bundle/release/app-release.aab
+          jarsigner -verify -verbose -certs "$AAB" | grep -q "CN=Alberta Weather upload"
+
+    artifacts:
+      - mobile/flutter_app/build/app/outputs/bundle/release/*.aab
+      - /tmp/flutter_tools.*.log

@@ -1,4 +1,4 @@
-package com.example.flutter_app
+package ca.hakooja.albertaweather
 
 import io.flutter.embedding.android.FlutterActivity
 
