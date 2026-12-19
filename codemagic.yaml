@@ -87,7 +87,6 @@ workflows:
 
     environment:
       flutter: stable
-      java: 17
       android_signing:
         - albertaweather_upload
       groups:
