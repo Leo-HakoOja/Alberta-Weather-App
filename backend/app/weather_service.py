@@ -4,6 +4,7 @@ import copy
 from collections import Counter
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -672,20 +673,20 @@ def normalize_forecast_response(data: dict, location: dict) -> dict:
     }
 
 
-def _append_eccc_source(response: dict, location: dict) -> dict:
-    """Add ECCC as a parallel source. Network failures degrade quietly."""
+def _eccc_source(location: dict) -> dict:
+    """ECCC as a parallel source. Network failures degrade quietly."""
     # Imported lazily to keep ECCC out of the hot path when the import chain
     # is being initialised, and to avoid a tight coupling.
     from .eccc_service import fetch_eccc_source
 
     try:
-        eccc = fetch_eccc_source(
+        return fetch_eccc_source(
             location.get("name"),
             float(location.get("latitude", 0.0)),
             float(location.get("longitude", 0.0)),
         )
     except Exception as err:
-        eccc = {
+        return {
             "source_id": "eccc",
             "source_name": "Environment and Climate Change Canada",
             "attribution_url": (
@@ -698,12 +699,10 @@ def _append_eccc_source(response: dict, location: dict) -> dict:
             "daily_7d": [],
             "error": f"Unhandled ECCC error: {err}",
         }
-    response["sources"].append(eccc)
-    return response
 
 
-def _append_weatherkit_source(response: dict, location: dict) -> dict:
-    """Add Apple WeatherKit as the third parallel source (ADR 0009).
+def _weatherkit_source(location: dict) -> dict:
+    """Apple WeatherKit as the third parallel source (ADR 0009).
 
     Never raises: WeatherKit failing degrades the comparison to two sources rather
     than taking the forecast down, same posture as the ECCC source.
@@ -711,13 +710,13 @@ def _append_weatherkit_source(response: dict, location: dict) -> dict:
     from .weatherkit_service import SOURCE_ID, fetch_weatherkit_source
 
     try:
-        source = fetch_weatherkit_source(
+        return fetch_weatherkit_source(
             float(location.get("latitude", 0.0)),
             float(location.get("longitude", 0.0)),
             str(location.get("timezone") or "America/Edmonton"),
         )
     except Exception as err:  # noqa: BLE001 - a source must never break the response
-        source = {
+        return {
             "source_id": SOURCE_ID,
             "source_name": "Apple Weather",
             "attribution_url": "https://weatherkit.apple.com/attribution/en-CA",
@@ -727,12 +726,10 @@ def _append_weatherkit_source(response: dict, location: dict) -> dict:
             "daily_7d": [],
             "error": f"Unhandled WeatherKit error: {err}",
         }
-    response["sources"].append(source)
-    return response
 
 
-def _append_alerts(response: dict, location: dict) -> dict:
-    """Attach active ECCC alerts for this location.
+def _alerts(location: dict) -> list:
+    """Active ECCC alerts for this location.
 
     ADR 0005 treats alerts as life-safety, but a failed alert fetch must not
     take the forecast down with it, so this degrades to an empty list rather
@@ -740,25 +737,46 @@ def _append_alerts(response: dict, location: dict) -> dict:
     """
     from .alerts_service import fetch_alerts_safe
 
-    response["alerts"] = fetch_alerts_safe(
+    return fetch_alerts_safe(
         float(location.get("latitude", 0.0)),
         float(location.get("longitude", 0.0)),
     )
+
+
+_SOURCE_POOL = ThreadPoolExecutor(max_workers=6, thread_name_prefix="weather-source")
+"""Shared by every weather request. Two requests' worth of side fetches at once;
+a third waits for a slot rather than piling more threads (and malloc arenas)
+onto a small machine."""
+
+
+def _with_sources(request: ForecastRequest, location: dict) -> dict:
+    """Open-Meteo, ECCC, WeatherKit and the alerts feed are independent upstream
+    calls. Asked one after another, the home screen waited for the sum of all four
+    (11.7 s once on 2026-12-18, warm machine); asked at once, it waits for the
+    slowest. Sources are still listed in the same order."""
+    eccc = _SOURCE_POOL.submit(_eccc_source, location)
+    weatherkit = _SOURCE_POOL.submit(_weatherkit_source, location)
+    alerts = _SOURCE_POOL.submit(_alerts, location)
+    raw = fetch_open_meteo_forecast(request)
+    response = normalize_forecast_response(
+        raw, {**location, "timezone": raw.get("timezone", location["timezone"])}
+    )
+    response["sources"].append(eccc.result())
+    response["sources"].append(weatherkit.result())
+    response["alerts"] = alerts.result()
     return response
 
 
 def get_weather(latitude: float, longitude: float, timezone: str = "auto") -> dict:
     request = ForecastRequest(latitude=latitude, longitude=longitude, timezone=timezone)
-    raw = fetch_open_meteo_forecast(request)
+    # Every Location is in Alberta, so "auto" resolves to Edmonton time. The side
+    # sources start before Open-Meteo answers, so they cannot wait to be told.
     location = {
         "latitude": latitude,
         "longitude": longitude,
-        "timezone": raw.get("timezone", timezone),
+        "timezone": "America/Edmonton" if timezone == "auto" else timezone,
     }
-    response = normalize_forecast_response(raw, location)
-    response = _append_eccc_source(response, location)
-    response = _append_weatherkit_source(response, location)
-    return _append_alerts(response, location)
+    return _with_sources(request, location)
 
 
 def get_myrnam_weather() -> dict:
@@ -767,8 +785,4 @@ def get_myrnam_weather() -> dict:
         longitude=MYRNAM["longitude"],
         timezone=MYRNAM["timezone"],
     )
-    raw = fetch_open_meteo_forecast(request)
-    response = normalize_forecast_response(raw, MYRNAM)
-    response = _append_eccc_source(response, MYRNAM)
-    response = _append_weatherkit_source(response, MYRNAM)
-    return _append_alerts(response, MYRNAM)
+    return _with_sources(request, MYRNAM)

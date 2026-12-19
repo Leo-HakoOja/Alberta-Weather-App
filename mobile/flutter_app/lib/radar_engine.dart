@@ -192,8 +192,9 @@ class RadarManifest {
 /// How far back the radar timeline reaches.
 const radarObservedWindow = Duration(hours: 2);
 
-/// How far ahead the model forecast runs.
-const radarForecastWindow = Duration(hours: 24);
+/// How far ahead the model forecast runs: as far as the radar looks back, so
+/// the timeline is the same two hours either side of now.
+const radarForecastWindow = Duration(hours: 2);
 
 /// Joins observed radar and the model forecast into one timeline running from
 /// `now - past` to `now + ahead`.
@@ -203,6 +204,11 @@ const radarForecastWindow = Duration(hours: 24);
 /// newest radar. Forecast frames start strictly after the newest observed
 /// frame, so the seam is where measurement ends and the model takes over, and
 /// no instant appears twice. With no observed frames the seam is `now`.
+///
+/// Model hours are an hour apart, so `now + ahead` usually falls between two.
+/// The first hour at or after it is kept, so the last stretch can be
+/// interpolated up to the end; [buildDisplaySchedule]'s `until` trims the
+/// playback there.
 ///
 /// Frame instants are never generated here, only filtered: GeoMet matches
 /// `time` exactly, so every instant must come from an advertised extent.
@@ -224,10 +230,13 @@ const radarForecastWindow = Duration(hours: 24);
   final seam = keptObserved.isEmpty
       ? utcNow
       : timeOf(keptObserved.last).toUtc();
-  final keptForecast = [
-    for (final f in forecast)
-      if (timeOf(f).toUtc().isAfter(seam) && !timeOf(f).toUtc().isAfter(to)) f,
-  ];
+  final keptForecast = <T>[];
+  for (final f in forecast) {
+    final t = timeOf(f).toUtc();
+    if (!t.isAfter(seam)) continue;
+    keptForecast.add(f);
+    if (!t.isBefore(to)) break; // the first frame at or past the end
+  }
   return (observed: keptObserved, forecast: keptForecast);
 }
 
@@ -326,11 +335,10 @@ class RadarDisplayFrame {
   int get hashCode => Object.hash(a, b, t, blend);
 }
 
-/// Playback spacing between radar scans: one frame a minute.
-const radarObservedStep = Duration(minutes: 1);
-
-/// Playback spacing through the forecast, and across the seam.
-const radarForecastStep = Duration(minutes: 10);
+/// Playback spacing everywhere: one frame per minute of weather, between radar
+/// scans, across the seam and through the forecast alike, so the loop plays
+/// at one speed from start to end.
+const radarPlaybackStep = Duration(minutes: 1);
 
 /// Gaps longer than these are left alone. A radar outage or a missing model
 /// hour is shown as a jump, never filled with invented weather.
@@ -344,13 +352,16 @@ const radarMaxForecastGap = Duration(hours: 1);
 /// inserted at all. A forecast gap whose motion field has not arrived yet is
 /// left without interpolation rather than blended linearly, so the method
 /// between two hours never changes under the viewer.
+///
+/// With [until], nothing after that instant is shown, real or interpolated:
+/// the frame past the end of the window is there to interpolate toward.
 List<RadarDisplayFrame> buildDisplaySchedule({
   required List<DateTime> times,
   required List<bool> forecast,
   required bool realOnly,
   required bool Function(int a) hasFlow,
-  Duration observedStep = radarObservedStep,
-  Duration forecastStep = radarForecastStep,
+  Duration step = radarPlaybackStep,
+  DateTime? until,
 }) {
   assert(times.length == forecast.length);
   final out = <RadarDisplayFrame>[];
@@ -368,20 +379,16 @@ List<RadarDisplayFrame> buildDisplaySchedule({
 
     final gap = times[i + 1].difference(times[i]);
     final RadarBlend blend;
-    final Duration step;
     final Duration maxGap;
     if (!forecast[i] && !forecast[i + 1]) {
       blend = RadarBlend.linear;
-      step = observedStep;
       maxGap = radarMaxObservedGap;
     } else if (forecast[i] && forecast[i + 1]) {
       if (!hasFlow(i)) continue;
       blend = RadarBlend.motion;
-      step = forecastStep;
       maxGap = radarMaxForecastGap;
     } else {
       blend = RadarBlend.linear;
-      step = forecastStep;
       maxGap = radarMaxForecastGap;
     }
     if (gap <= Duration.zero || gap > maxGap) continue;
@@ -402,7 +409,11 @@ List<RadarDisplayFrame> buildDisplaySchedule({
       );
     }
   }
-  return out;
+  if (until == null) return out;
+  return [
+    for (final f in out)
+      if (!f.time.isAfter(until)) f,
+  ];
 }
 
 // ---------------------------------------------------------------------------

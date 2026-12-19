@@ -5,6 +5,9 @@
 > time on a real TestFlight run is **still to be read** from
 > `GET /v1/radar/telemetry`; frame density is not to be reduced before it is.
 >
+> **Amended** by [ADR 0011](0011-two-hour-radar-weather-first.md): window
+> now +- 2 h, one playback speed, weather before radar at launch.
+>
 > **Supersedes** the two-mode split in [ADR 0008](0008-forecast-radar-mode.md)
 > ("two modes, one toggle, separate timelines each") and the RainViewer fallback of
 > [ADR 0004](0004-radar-single-source.md). Keeps ADR 0008's sources:

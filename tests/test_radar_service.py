@@ -272,9 +272,10 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(m["observed"][0]["time"], "2026-09-11T14:24:00Z")
         fc = m["forecast"]
         self.assertEqual(fc["run_id"], "20260911T120000Z")
-        # From an hour before the seam, through now + 25 h.
+        # From an hour before the seam, through now + 3 h.
         self.assertEqual(fc["frames"][0]["time"], "2026-09-11T16:00:00Z")
-        self.assertEqual(fc["frames"][-1]["time"], "2026-09-12T17:00:00Z")
+        self.assertEqual(fc["frames"][-1]["time"], "2026-09-11T19:00:00Z")
+        self.assertEqual(len(fc["frames"]), 4)
         self.assertEqual(m["codes"]["values"][0], 0.0)
         self.assertEqual(m["grid"]["width"], rs.GRID.width)
 

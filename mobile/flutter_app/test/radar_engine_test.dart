@@ -59,14 +59,17 @@ void main() {
       expect(m.codes.lut[2], 5.0);
     });
 
-    test('the window is two hours of radar then 24 model hours', () {
+    test('the window is two hours of radar then two hours of model', () {
       final real = selectRealFrames(RadarManifest.fromJson(manifestJson()), now);
       final observed = real.where((f) => !f.forecast).toList();
       final forecast = real.where((f) => f.forecast).toList();
       expect(observed.first.time, DateTime.utc(2026, 9, 11, 14, 42));
       expect(observed.last.time, DateTime.utc(2026, 9, 11, 16, 36));
       expect(forecast.first.time, DateTime.utc(2026, 9, 11, 17));
-      expect(forecast.length, 24);
+      // now + 2 h is 18:40, between model hours: 19:00 is kept to
+      // interpolate toward, and the display schedule trims at 18:40.
+      expect(forecast.last.time, DateTime.utc(2026, 9, 11, 19));
+      expect(forecast.length, 3);
     });
 
     test('a later launch fetches only frames newer than the cache', () {
@@ -90,13 +93,13 @@ void main() {
       );
       final fetch = framesToFetch(fresh, cached);
       expect(fetch.every((f) => f.forecast), isTrue);
-      expect(fetch.length, 24);
+      expect(fetch.length, 3);
     });
 
     test('motion fields pair consecutive hours of one run only', () {
       final real = selectRealFrames(RadarManifest.fromJson(manifestJson()), now);
       final sources = flowSources(real);
-      expect(sources.length, 23);
+      expect(sources.length, 2);
       expect(sources.every((f) => f.forecast), isTrue);
       expect(radarFlowKey(sources.first), 'flow_20260911T120000Z_fc17');
     });
@@ -104,7 +107,7 @@ void main() {
     test('keys to keep cover frames and motion, nothing superseded', () {
       final real = selectRealFrames(RadarManifest.fromJson(manifestJson()), now);
       final keep = radarKeysToKeep(real);
-      expect(keep.length, real.length + 23);
+      expect(keep.length, real.length + 2);
       expect(keep.contains('obs_obs0'), isFalse); // older than two hours
     });
   });
@@ -132,12 +135,41 @@ void main() {
       );
     }
 
-    test('fills radar gaps by the minute and model hours by ten minutes', () {
+    test('fills every gap by the minute, radar and model alike', () {
       final s = schedule();
-      // 5 + 5 between scans, 1 across the 24-minute seam, 5 in the hour.
-      expect(s.length, 5 + 5 + 5 + 1 + 5);
-      expect(s.where((f) => f.blend == RadarBlend.linear).length, 11);
-      expect(s.where((f) => f.blend == RadarBlend.motion).length, 5);
+      // 5 + 5 between scans, 23 across the 24-minute seam, 59 in the hour.
+      expect(s.length, 5 + 5 + 23 + 59 + 5);
+      expect(s.where((f) => f.blend == RadarBlend.linear).length, 33);
+      expect(s.where((f) => f.blend == RadarBlend.motion).length, 59);
+    });
+
+    test('one minute of weather per frame, so playback runs at one speed', () {
+      final s = schedule();
+      for (var i = 1; i < s.length; i++) {
+        expect(
+          s[i].time.difference(s[i - 1].time),
+          const Duration(minutes: 1),
+          reason: 'at $i',
+        );
+      }
+    });
+
+    test('nothing after until is shown, real or interpolated', () {
+      final until = DateTime.utc(2026, 9, 11, 17, 40);
+      final s = buildDisplaySchedule(
+        times: [
+          DateTime.utc(2026, 9, 11, 16, 36),
+          DateTime.utc(2026, 9, 11, 17),
+          DateTime.utc(2026, 9, 11, 18),
+        ],
+        forecast: [false, true, true],
+        realOnly: false,
+        hasFlow: (_) => true,
+        until: until,
+      );
+      expect(s.last.time, until);
+      expect(s.last.blend, RadarBlend.motion);
+      expect(s.any((f) => f.time.isAfter(until)), isFalse);
     });
 
     test('every real frame appears once, in order, untouched', () {
@@ -166,7 +198,7 @@ void main() {
     test('a model hour whose motion is not in yet is left unfilled', () {
       final s = schedule(flows: false);
       expect(s.where((f) => f.blend == RadarBlend.motion), isEmpty);
-      expect(s.length, 5 + 5 + 5 + 1);
+      expect(s.length, 5 + 5 + 23 + 5);
     });
 
     test('a radar outage is shown as a jump, not invented', () {

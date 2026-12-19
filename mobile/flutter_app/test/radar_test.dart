@@ -5,7 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 /// The continuous radar timeline and the hero's single temperature.
 void main() {
   // -------------------------------------------------------------------------
-  // One continuous timeline, now - 2 h to now + 24 h.
+  // One continuous timeline, now - 2 h to now + 2 h.
   // -------------------------------------------------------------------------
 
   group('continuousRadarWindow', () {
@@ -55,10 +55,16 @@ void main() {
       );
     });
 
-    test('forecast stops at now + 24 h', () {
+    test('forecast reaches the first model hour at or past now + 2 h', () {
       final w = window();
-      expect(w.forecast.last, DateTime.utc(2026, 9, 12, 16));
-      expect(w.forecast.length, 24);
+      // now + 2 h = 18:40, so 19:00 is the last hour kept.
+      expect(w.forecast.last, DateTime.utc(2026, 9, 11, 19));
+      expect(w.forecast.length, 3);
+    });
+
+    test('an end that falls on a model hour keeps nothing past it', () {
+      final w = window(at: DateTime.utc(2026, 9, 11, 16));
+      expect(w.forecast.last, DateTime.utc(2026, 9, 11, 18));
     });
 
     test('the joined timeline is strictly increasing across the seam', () {

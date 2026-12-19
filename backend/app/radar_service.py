@@ -657,7 +657,10 @@ OBSERVED_WINDOW = timedelta(hours=2, minutes=12)
 """A little over the app's two hours, so a phone whose clock runs a few
 minutes fast still finds its oldest frame listed."""
 
-FORECAST_AHEAD = timedelta(hours=25)
+FORECAST_AHEAD = timedelta(hours=3)
+"""The app shows two hours ahead. HRDPS is hourly, so the hour after now + 2 h
+is listed too: the last stretch is interpolated toward it, then trimmed at
+now + 2 h on the phone."""
 
 
 def build_manifest(now: datetime | None = None) -> dict:

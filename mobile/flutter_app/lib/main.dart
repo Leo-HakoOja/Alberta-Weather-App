@@ -236,6 +236,7 @@ class _WeatherHomePageState extends State<WeatherHomePage> {
 
   late Future<Map<String, dynamic>> _weatherFuture;
   late final RadarStore _radar;
+  Timer? _radarFallback;
   late List<_SavedLocation> _savedLocations;
   late _SavedLocation _selectedLocation;
   _SavedLocation? _baseLocation;
@@ -246,33 +247,58 @@ class _WeatherHomePageState extends State<WeatherHomePage> {
     super.initState();
     _savedLocations = [..._defaultSavedLocations];
     _selectedLocation = _edmonton;
-    _weatherFuture = _fetchWeather();
-    // Prefetch the whole radar window in the background from launch, so the
-    // sheet opens onto frames already held (ADR 0010).
     _radar = RadarStore(
       apiBase: _apiOrigin(),
       launchClock: _launchClock,
       build: _buildNumber.isEmpty ? null : _buildNumber,
     );
-    _radar.start();
-    _radar.refreshWarnings();
-    _initLocation();
+    // Weather first, radar second (ADR 0011). The home screen waits on the
+    // weather; the radar prefetch (ADR 0010) is a burst of frame and motion
+    // requests that would otherwise queue in front of it on the backend.
+    _weatherFuture = _firstWeather();
+    _startRadarAfter(_weatherFuture);
+  }
+
+  /// Launch's weather request, for the right Location the first time: the
+  /// saved base is read (local, milliseconds) before asking, rather than
+  /// asking for Edmonton and then again for the base.
+  Future<Map<String, dynamic>> _firstWeather() async {
+    var hasBase = false;
+    try {
+      hasBase = await _restoreBaseLocation();
+    } catch (_) {
+      // Unreadable preferences: open on Edmonton, as with no base saved.
+    }
+    if (!hasBase) {
+      // Opens on Edmonton now and moves to the device's spot if GPS gives one
+      // inside Alberta.
+      unawaited(_useCurrentLocation(silent: true));
+    }
+    return _fetchWeather();
+  }
+
+  /// Starts the radar prefetch once [first] settles, either way, or after
+  /// 8 s if it has not: a hung weather request must not keep radar away.
+  /// Opening the radar sheet before then starts it at once (refreshIfStale).
+  void _startRadarAfter(Future<Object?> first) {
+    var started = false;
+    void go() {
+      _radarFallback?.cancel();
+      if (started || !mounted) return;
+      started = true;
+      _radar.start();
+      _radar.refreshWarnings();
+    }
+
+    first.then<void>((_) => go(), onError: (Object _) => go());
+    _radarFallback = Timer(const Duration(seconds: 8), go);
   }
 
   @override
   void dispose() {
+    _radarFallback?.cancel();
     _radar.dispose();
     super.dispose();
-  }
-
-  // Opens on the operator's chosen base Location if one was saved. Otherwise
-  // tries the device's current location automatically, falling back to
-  // Edmonton (set above) if GPS is off, denied, or outside Alberta.
-  Future<void> _initLocation() async {
-    final hasBase = await _restoreBaseLocation();
-    if (!hasBase) {
-      await _useCurrentLocation(silent: true);
-    }
   }
 
   Future<bool> _restoreBaseLocation() async {
@@ -296,7 +322,6 @@ class _WeatherHomePageState extends State<WeatherHomePage> {
         _savedLocations = [..._savedLocations, base];
       }
       _selectedLocation = base;
-      _weatherFuture = _fetchWeather();
     });
     return true;
   }
@@ -376,11 +401,13 @@ class _WeatherHomePageState extends State<WeatherHomePage> {
   }
 
   Future<void> _refresh() async {
-    setState(() {
-      _weatherFuture = _fetchWeather();
-    });
-    _radar.start();
-    await _weatherFuture;
+    final weather = _fetchWeather();
+    setState(() => _weatherFuture = weather);
+    try {
+      await weather;
+    } finally {
+      _radar.start(); // after the weather, as at launch
+    }
   }
 
   void _selectLocation(_SavedLocation location) {
@@ -1928,8 +1955,13 @@ class _RadarViewerSheetState extends State<_RadarViewerSheet> {
 
   bool _showStats = false;
 
-  static const _interpolatedFrameDelay = Duration(milliseconds: 100);
-  static const _realFrameDelay = Duration(milliseconds: 600);
+  /// One playback rate for the whole timeline: 100 ms on screen per minute
+  /// of weather, observed and forecast alike. A frame holds for the stretch
+  /// of time until the next one, so a 6-minute radar scan shown alone (real
+  /// frames only) holds 600 ms and a model hour shown alone holds 6 s.
+  static const _msPerWeatherMinute = 100;
+  static const _minFrameDelay = Duration(milliseconds: 100);
+  static const _maxFrameDelay = Duration(seconds: 6);
   static const _loopHold = Duration(milliseconds: 1200);
 
   late LatLng _you = LatLng(
@@ -2040,6 +2072,7 @@ class _RadarViewerSheetState extends State<_RadarViewerSheet> {
       forecast: [for (final f in real) f.forecast],
       realOnly: _realOnly,
       hasFlow: (i) => radar.hasFlow(real[i]),
+      until: DateTime.now().add(radarForecastWindow),
     );
 
     final lastObserved = real.lastIndexWhere((f) => !f.forecast);
@@ -2170,24 +2203,21 @@ class _RadarViewerSheetState extends State<_RadarViewerSheet> {
         _index = next;
         if (image != null) _shown = image;
       });
-      var delay = _schedule[next].isReal && _realOnly
-          ? _realFrameDelay
-          : _interpolatedFrameDelay;
-      if (!_realOnly && _schedule[next].isReal && _realOnlyNeighbours(next)) {
-        // A real frame with no interpolation either side (a gap too long to
-        // fill, or motion not in yet) holds like a real-only frame would.
-        delay = _realFrameDelay;
-      }
-      if (next == _schedule.length - 1) delay = _loopHold;
-      final wait = delay - DateTime.now().difference(started);
+      final wait = _delayAfter(next) - DateTime.now().difference(started);
       if (wait > Duration.zero) await Future<void>.delayed(wait);
     }
   }
 
-  bool _realOnlyNeighbours(int i) {
-    final before = i == 0 || _schedule[i - 1].isReal;
-    final after = i == _schedule.length - 1 || _schedule[i + 1].isReal;
-    return before && after;
+  /// How long frame [i] stays up: the weather time until the next frame at
+  /// one rate, so playback never speeds up or slows down across the seam.
+  Duration _delayAfter(int i) {
+    if (i >= _schedule.length - 1) return _loopHold;
+    final step = _schedule[i + 1].time.difference(_schedule[i].time);
+    final ms = step.inMilliseconds * _msPerWeatherMinute ~/ 60000;
+    final delay = Duration(milliseconds: ms);
+    if (delay < _minFrameDelay) return _minFrameDelay;
+    if (delay > _maxFrameDelay) return _maxFrameDelay;
+    return delay;
   }
 
   void _stopPlaying({bool byUser = false}) {
@@ -2219,8 +2249,8 @@ class _RadarViewerSheetState extends State<_RadarViewerSheet> {
     final clock = '${two(dt.hour)}:${two(dt.minute)}';
     final isForecast = _nowIndex != null && _index > _nowIndex!;
     if (!isForecast) return clock;
-    // Hour 20 of the forecast is not self-evidently tomorrow, so model frames
-    // always carry the day.
+    // The two forecast hours can run past midnight, so model frames always
+    // carry the day.
     const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
     return '${days[dt.weekday - 1]} $clock';
   }
@@ -2444,10 +2474,10 @@ class _RadarViewerSheetState extends State<_RadarViewerSheet> {
 /// The radar timeline scrubber: one track, observed radar left of the "Now"
 /// marker and model forecast right of it.
 ///
-/// Spaced by frame, not by clock time. Observed frames are 6 minutes apart and
-/// forecast frames an hour apart, so a clock-true track would squeeze the two
-/// observed hours into the first 8% of the width and the playhead would crawl
-/// through them then leap. The edge labels carry the actual span instead.
+/// Spaced by frame. With interpolation on, every frame is one minute of
+/// weather, so this is also clock-true: two hours each side of "Now". With
+/// real frames only, the forecast hours bunch up at the right; the edge labels
+/// carry the actual span.
 class _RadarScrubber extends StatelessWidget {
   const _RadarScrubber({
     required this.count,
