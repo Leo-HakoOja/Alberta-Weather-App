@@ -46,7 +46,11 @@ android {
                     storeFile = file(ciKeystore)
                     storePassword = System.getenv("CM_KEYSTORE_PASSWORD")
                     keyAlias = System.getenv("CM_KEY_ALIAS")
-                    keyPassword = System.getenv("CM_KEY_PASSWORD")
+                    // The upload key is a PKCS12 store made with openssl: its key
+                    // password is always the store password. Codemagic verifies
+                    // the store password on upload; the separate key-password
+                    // field is not checked and a typo there breaks signing.
+                    keyPassword = System.getenv("CM_KEYSTORE_PASSWORD")
                 } else {
                     storeFile = file(keystoreProperties.getProperty("storeFile"))
                     storePassword = keystoreProperties.getProperty("storePassword")
