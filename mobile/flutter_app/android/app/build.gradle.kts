@@ -57,6 +57,13 @@ android {
         }
     }
 
+    // AGP 9.3's lint crashes on url_launcher_android (NoSuchMethodError on
+    // List.removeLast, a lint bug). The release-time lint pass is advisory;
+    // skipping it changes nothing in the bundle.
+    lint {
+        checkReleaseBuilds = false
+    }
+
     buildTypes {
         release {
             signingConfig = signingConfigs.getByName(if (hasUploadKey) "release" else "debug")
